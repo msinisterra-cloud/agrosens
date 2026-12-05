@@ -12,8 +12,16 @@
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   var VARS = Object.keys(C.variables);
-  var ICONO_VAR = { humedad: "i-droplet", nitrogeno: "i-leaf", fosforo: "i-flask", potasio: "i-sprout", ph: "i-beaker", temperatura: "i-thermo" };
-  var NOMBRE_VAR = { humedad: "Humedad", nitrogeno: "Nitrógeno (N)", fosforo: "Fósforo (P)", potasio: "Potasio (K)", ph: "pH", temperatura: "Temperatura" };
+  var ICONO_VAR = { humedad: "i-droplet", temperatura: "i-thermo", ce: "i-zap", ph: "i-beaker", nitrogeno: "i-leaf", fosforo: "i-flask", potasio: "i-sprout", hojaMojada: "i-drizzle" };
+  var NOMBRE_VAR = { humedad: "Humedad", temperatura: "Temp. suelo", ce: "Sales (CE)", ph: "pH", nitrogeno: "Nitrógeno (N)", fosforo: "Fósforo (P)", potasio: "Potasio (K)", hojaMojada: "Hoja mojada" };
+  var AYUDA_VAR = {
+    humedad: "agua en el suelo (sensor 7 en 1)",
+    temperatura: "temperatura del suelo a 15 cm",
+    ce: "conductividad eléctrica: cantidad de sales en el suelo",
+    ph: "acidez del suelo",
+    nitrogeno: "nitrógeno disponible", fosforo: "fósforo disponible", potasio: "potasio disponible",
+    hojaMojada: "horas del día con la hoja mojada (riesgo de hongos)"
+  };
   var LUZ = {
     verde:    { icono: "i-ok",   palabra: "Bien",       emoji: "🟢", tag: "Todo bien" },
     amarillo: { icono: "i-warn", palabra: "Revisar",    emoji: "🟡", tag: "Revisar" },
@@ -77,9 +85,13 @@
   function textoParaVoz(t) {
     return t
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
+      .replace(/ /g, " ")
       .replace(/(\d+) mm/g, "$1 milímetros")
       .replace(/kg\/ha/g, "kilos por hectárea")
       .replace(/mg\/kg/g, "miligramos por kilo")
+      .replace(/dS\/m/g, "decisiemens por metro")
+      .replace(/\(CE\)/g, "")
+      .replace(/CE /g, "")
       .replace(/ %/g, " por ciento")
       .replace(/°C/g, " grados")
       .replace(/Lote (\d) · /g, "Lote $1, ")
@@ -197,7 +209,7 @@
         vs.innerHTML = ico(LUZ[color].icono);
         vs.setAttribute("aria-label", LUZ[color].palabra);
         var u = C.cultivos[l.cultivo].umbrales[k].verde;
-        li.title = NOMBRE_VAR[k] + ": rango ideal para " + C.cultivos[l.cultivo].nombre.toLowerCase() + " de " + S.fmt(u[0], C.variables[k].dec) + " a " + S.fmt(u[1], C.variables[k].dec) + " " + C.variables[k].unidad;
+        li.title = NOMBRE_VAR[k] + " (" + AYUDA_VAR[k] + "). Rango ideal para " + C.cultivos[l.cultivo].nombre.toLowerCase() + " de " + S.fmt(u[0], C.variables[k].dec) + " a " + S.fmt(u[1], C.variables[k].dec) + " " + C.variables[k].unidad;
       });
     });
   }
@@ -208,9 +220,18 @@
   function pintarEstado() {
     $("day").textContent = "Día " + estado.dia;
     var c = C.clima[estado.climaHoy];
-    var temp = estado.lotes.reduce(function (a, l) { return a + l.valores.temperatura; }, 0) / estado.lotes.length;
+    var e = estado.estacion;
     $("today").innerHTML = '<span class="emoji" aria-hidden="true">' + c.icono + "</span>" + c.nombre;
-    $("today-lbl").textContent = "Hoy · " + S.fmt(temp + 4, 0) + " °C";
+    $("today-lbl").textContent = "Hoy · " + S.fmt(e.tAire, 0) + " °C";
+    // Estación del clima: lo que midió ayer
+    function chip(icono, titulo, texto) { return '<span class="chip" title="' + titulo + '">' + ico(icono) + "<span>" + texto + "</span></span>"; }
+    $("station").innerHTML = '<span class="st-lbl">Estación</span>' +
+      chip("i-thermo", "Temperatura del aire", "<b>" + S.fmt(e.tAire, 1) + "</b>&nbsp;°C") +
+      chip("i-droplet", "Humedad relativa del aire", "HR <b>" + S.fmt(e.hr) + "</b>&nbsp;%") +
+      chip("i-rain", "Lluvia (pluviómetro)", "<b>" + e.lluvia + "</b>&nbsp;mm") +
+      chip("i-sun", "Radiación solar", "<b>" + S.fmt(e.rad, 0) + "</b>&nbsp;MJ/m²") +
+      chip("i-wind", "Viento promedio", "<b>" + S.fmt(e.viento) + "</b>&nbsp;km/h") +
+      chip("i-chart", "ET₀: agua que la atmósfera le pide al cultivo", "ET₀ <b>" + S.fmt(e.et0, 1) + "</b>&nbsp;mm");
     $("forecast").innerHTML = estado.pronostico.map(function (p, i) {
       return '<span title="' + C.clima[p].nombre + '"><b aria-hidden="true">' + C.clima[p].icono + "</b>Día " + (estado.dia + i + 1) + "</span>";
     }).join("");
@@ -335,17 +356,30 @@
      --------------------------------------------------------- */
   function nuevoDia() { minuto = 6 * 60; separadorDia(); }
 
+  // Datos recibidos antes de avanzar (para el reporte de las 6 a. m.)
+  function fotoRecibidos() {
+    var f = {};
+    estado.lotes.forEach(function (l) { f[l.id] = JSON.parse(JSON.stringify(l.recibido)); });
+    return f;
+  }
+
   function accionDia() {
+    var previos = fotoRecibidos();
     var c = S.avanzar(estado, 1);
     nuevoDia(); latirSensores(); pintarTodo();
-    narrar("Día " + estado.dia + ": " + C.clima[estado.climaHoy].nombre.toLowerCase() + ". Los sensores envían los datos a las 6 a. m. y la IA los revisa.");
-    return avisarCambios(c);
+    var e = estado.estacion;
+    narrar("Día " + estado.dia + ": " + C.clima[estado.climaHoy].nombre.toLowerCase() + ", " + S.fmt(e.tAire) + " °C y ET₀ de " + S.fmt(e.et0, 1) +
+      " mm. Cambian las 8 variables de cada lote: humedad, temperatura, sales, pH, N, P, K y hoja mojada.");
+    var p = recibir(S.resumenDia(estado, previos));
+    return p.then(function () { return avisarCambios(c); });
   }
 
   function accionSequia() {
     var c = S.avanzar(estado, 3, { climaForzado: "sol", pronosticoForzado: "sol" });
     nuevoDia(); latirSensores(); pintarTodo();
-    narrar("Tres días de sol sin lluvia: la humedad baja, sobre todo en el tomate, que gasta más agua.");
+    var t = estado.lotes[1].recibido;
+    narrar("Tres días de sol sin lluvia: la humedad del tomate cae al " + S.fmt(t.humedad) + " %, el suelo se calienta a " + S.fmt(t.temperatura, 1) +
+      " °C y las sales se concentran (CE " + S.fmt(t.ce, 2) + " dS/m).");
     if (!c.length) recibir({ texto: "Sin cambios en el semáforo: sus lotes siguen igual. Le aviso si algo cambia.", color: "verde" });
     return avisarCambios(c);
   }
@@ -353,8 +387,18 @@
   function accionAguacero() {
     var c = S.avanzar(estado, 1, { climaForzado: "aguacero" });
     nuevoDia(); latirSensores(); pintarTodo();
-    narrar("Llegó un aguacero: la humedad sube hasta lo que el suelo retiene y los lotes secos se recuperan.");
-    if (!c.length) recibir({ texto: "Cayó un aguacero de unos 30 mm. Aproveche: hoy no necesita regar.", color: "verde" });
+    narrar("Llegó un aguacero: la humedad se recupera y la lluvia lava las sales, pero las hojas pasan muchas horas mojadas: sube el riesgo de hongos y se lava algo de nitrógeno.");
+    var p = recibir({ texto: "Cayó un aguacero de " + estado.estacion.lluvia + " mm. Aproveche: hoy no necesita regar. Ojo: la lluvia fuerte lava parte del nitrógeno.", color: "verde" });
+    return p.then(function () { return avisarCambios(c); });
+  }
+
+  function accionCalor() {
+    var c = S.avanzar(estado, 2, { climaForzado: "calor" });
+    nuevoDia(); latirSensores(); pintarTodo();
+    var e = estado.estacion;
+    narrar("Dos días de calor fuerte (" + S.fmt(e.tAire) + " °C, humedad del aire " + S.fmt(e.hr) + " %): la ET₀ sube a " + S.fmt(e.et0, 1) +
+      " mm, el suelo se calienta y se seca más rápido.");
+    if (!c.length) recibir({ texto: "Dos días de calor fuerte. Sus lotes aguantan por ahora; le aviso si algo cambia.", color: "verde" });
     return avisarCambios(c);
   }
 
@@ -362,10 +406,10 @@
     var lote = estado.lotes[parseInt($("fert-lot").value, 10)];
     var c = S.abonar(estado, lote);
     pintarTodo();
-    narrar("Se aplicó abono en el " + S.etiquetaLote(lote) + ": suben el nitrógeno, el fósforo y el potasio.");
+    narrar("Se aplicó abono en el " + S.etiquetaLote(lote) + ": suben el nitrógeno, el fósforo y el potasio, y también las sales (CE).");
     burbujaSaliente("Apliqué abono en el " + lote.nombre + ".");
-    var v = lote.recibido;
-    recibir({ color: "verde", texto: "Registrado. " + S.etiquetaLote(lote) + " ahora tiene N " + S.fmt(v.nitrogeno) + ", P " + S.fmt(v.fosforo) + " y K " + S.fmt(v.potasio) + " mg/kg." + (lote.senal ? "" : " (Se verá en el tablero cuando vuelva la señal).") });
+    var v = lote.senal ? lote.recibido : lote.valores;
+    recibir({ color: "verde", texto: "Registrado. " + S.etiquetaLote(lote) + " ahora tiene N " + S.fmt(v.nitrogeno) + ", P " + S.fmt(v.fosforo) + " y K " + S.fmt(v.potasio) + " mg/kg. Las sales subieron a " + S.fmt(v.ce, 2) + " dS/m." + (lote.senal ? "" : " (Se verá en el tablero cuando vuelva la señal).") });
     return avisarCambios(c);
   }
 
@@ -527,7 +571,8 @@
       .then(function () { narrar("Día 2 · Un día normal: el sol baja la humedad y los nutrientes bajan despacio."); return esperar(3200); })
       .then(function () { destellar("b-dry"); return accionSequia(); })
       .then(function () {
-        narrar("Tres días sin lluvia: la humedad del tomate cae al 17 %. Llega la alerta en rojo, con dosis exacta y en voz.");
+        var t = estado.lotes[1].recibido;
+        narrar("Tres días sin lluvia: la humedad del tomate cae al " + S.fmt(t.humedad) + " %, el suelo se calienta y las sales suben. Llega la alerta en rojo, con dosis exacta y en voz.");
         // reproducir en voz la alerta roja, como lo escucharía el productor
         var lista = chat.querySelectorAll(".bubble.alert.rojo .voice");
         var btn = lista.length ? lista[lista.length - 1] : null;
@@ -556,6 +601,7 @@
   $("b-day").addEventListener("click", accionDia);
   $("b-dry").addEventListener("click", accionSequia);
   $("b-rain").addEventListener("click", accionAguacero);
+  $("b-heat").addEventListener("click", accionCalor);
   $("b-fert").addEventListener("click", accionAbono);
   $("b-signal").addEventListener("click", accionSenal);
   $("b-demo").addEventListener("click", demo);
